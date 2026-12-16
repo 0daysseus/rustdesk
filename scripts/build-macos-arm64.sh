@@ -68,7 +68,8 @@ cp target/release/liblibrustdesk.dylib target/release/librustdesk.dylib
 
 (
   cd flutter
-  flutter build macos --release
+  # cargo builds an arm64-only dylib; keep Xcode from linking a universal Runner.
+  FLUTTER_XCODE_ARCHS=arm64 FLUTTER_XCODE_ONLY_ACTIVE_ARCH=YES flutter build macos --release
 )
 
 cp -rf target/release/service "$app_path/Contents/MacOS/"
