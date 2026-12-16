@@ -7,12 +7,20 @@ on:
         description: Branch, tag, or SHA to build
         required: false
         default: private-selfhost-no-public-domains
+      build_macos:
+        description: Also build the macOS arm64 DMG
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       source_ref:
         required: false
         type: string
         default: private-selfhost-no-public-domains
+      build_macos:
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -27,7 +35,8 @@ env:
   BRIDGE_FLUTTER_VERSION: "3.22.3"
   FLUTTER_BRIDGE_VERSION: "1.80.1"
   CARGO_EXPAND_VERSION: "1.0.95"
-  VCPKG_COMMIT_ID: "120deac3062162151622ca4860575a33844ba10b"
+  # Keep in step with VCPKG_COMMIT_ID in flutter-build.yml and the baseline in vcpkg.json.
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
 
 jobs:
   generate-bridge:
@@ -125,6 +134,14 @@ jobs:
         with:
           version: ${{ env.LLVM_VERSION }}
 
+      - name: Ensure unzip is available for Flutter
+        shell: bash
+        run: |
+          if ! command -v unzip >/dev/null; then
+            choco install unzip --yes --no-progress
+            echo "C:/ProgramData/chocolatey/bin" >> "$GITHUB_PATH"
+          fi
+
       - name: Install Flutter
         uses: subosito/flutter-action@v2.12.0
         with:
@@ -137,6 +154,8 @@ jobs:
           flutter doctor -v
           flutter precache --windows
           Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
+          # Same hash as upstream flutter-build.yml; the main release is re-uploaded in place.
+          if ((Get-FileHash windows-x64-release.zip -Algorithm SHA256).Hash -ne 'ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e') { throw 'windows-x64-release.zip: SHA-256 mismatch' }
           Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release
           Move-Item -Force windows-x64-release/* C:/hostedtoolcache/windows/flutter/stable-${{ env.FLUTTER_VERSION }}-x64/bin/cache/artifacts/engine/windows-x64-release/
 
@@ -152,6 +171,7 @@ jobs:
         with:
           toolchain: "1.75"
           targets: x86_64-pc-windows-msvc
+          components: rustfmt
 
       - name: Cache Rust build outputs
         uses: Swatinem/rust-cache@v2
@@ -194,6 +214,7 @@ jobs:
 
   build-macos-arm64:
     name: macOS arm64 DMG
+    if: ${{ inputs.build_macos }}
     runs-on: macos-14
     needs: generate-bridge
     steps:

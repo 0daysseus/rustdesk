@@ -1,3 +1,4 @@
 [submodule "libs/hbb_common"]
 	path = libs/hbb_common
-	url = https://github.com/0daysseus/hbb_common
+	url = https://github.com/0daysseus/rustdesk
+	branch = private-hbb-common
