@@ -37,6 +37,10 @@ env:
   CARGO_EXPAND_VERSION: "1.0.95"
   # Keep in step with VCPKG_COMMIT_ID in flutter-build.yml and the baseline in vcpkg.json.
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+  # macOS arm64 builds with 3.44 like upstream: 3.24.5's engine crashes in
+  # attributedSubstringForProposedRange on recent macOS (rustdesk#16817).
+  FLUTTER_MACOS_ARM_VERSION: "3.44.9"
+  MAC_RUST_VERSION: "1.81"
 
 jobs:
   generate-bridge:
@@ -103,6 +107,80 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: bridge-artifact
+          path: |
+            ./src/bridge_generated.rs
+            ./src/bridge_generated.io.rs
+            ./flutter/lib/generated_bridge.dart
+            ./flutter/lib/generated_bridge.freezed.dart
+            ./flutter/macos/Runner/bridge_generated.h
+            ./flutter/ios/Runner/bridge_generated.h
+          if-no-files-found: error
+
+  generate-bridge-flutter-344:
+    if: ${{ inputs.build_macos }}
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref }}
+          submodules: recursive
+
+      - name: Install prerequisites
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y \
+            clang \
+            cmake \
+            curl \
+            gcc \
+            g++ \
+            git \
+            libclang-dev \
+            libgtk-3-dev \
+            llvm-dev \
+            nasm \
+            ninja-build \
+            pkg-config \
+            wget
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: "1.75"
+          targets: x86_64-unknown-linux-gnu
+          components: rustfmt
+
+      - name: Install Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_MACOS_ARM_VERSION }}
+          cache: true
+
+      - name: Install flutter-rust-bridge dependencies
+        shell: bash
+        run: |
+          cargo install cargo-expand --version ${{ env.CARGO_EXPAND_VERSION }} --locked
+          cargo install flutter_rust_bridge_codegen --version ${{ env.FLUTTER_BRIDGE_VERSION }} --features uuid --locked
+          bash .github/patches/apply_flutter_3.44_source_patches.sh
+          pushd flutter
+          flutter pub get --enforce-lockfile
+          popd
+
+      - name: Generate bridge files
+        shell: bash
+        run: |
+          ~/.cargo/bin/flutter_rust_bridge_codegen \
+            --rust-input ./src/flutter_ffi.rs \
+            --dart-output ./flutter/lib/generated_bridge.dart \
+            --c-output ./flutter/macos/Runner/bridge_generated.h
+          cp ./flutter/macos/Runner/bridge_generated.h ./flutter/ios/Runner/bridge_generated.h
+
+      - name: Upload bridge artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bridge-artifact-flutter-3.44
           path: |
             ./src/bridge_generated.rs
             ./src/bridge_generated.io.rs
@@ -215,8 +293,8 @@ jobs:
   build-macos-arm64:
     name: macOS arm64 DMG
     if: ${{ inputs.build_macos }}
-    runs-on: macos-14
-    needs: generate-bridge
+    runs-on: macos-26
+    needs: generate-bridge-flutter-344
     steps:
       - name: Checkout source code
         uses: actions/checkout@v4
@@ -227,13 +305,14 @@ jobs:
       - name: Restore bridge files
         uses: actions/download-artifact@v4
         with:
-          name: bridge-artifact
+          name: bridge-artifact-flutter-3.44
           path: ./
 
       - name: Install build runtime
         shell: bash
         run: |
-          brew install llvm create-dmg
+          # No llvm: bindgen uses Xcode's libclang.
+          brew install create-dmg
           if ! command -v pkg-config >/dev/null 2>&1; then
             brew install pkg-config
           fi
@@ -242,6 +321,7 @@ jobs:
         shell: bash
         run: |
           wget https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
+          echo "0d29bcd8a5fc617333f4549c7c1f93d1866a4a0915c40359e0a8585bb1a5aa75  nasm-2.16.03-macosx.zip" | shasum -a 256 -c -
           unzip -o nasm-2.16.03-macosx.zip
           sudo cp nasm-2.16.03/nasm /usr/local/bin/nasm
           nasm --version
@@ -250,13 +330,10 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: ${{ env.FLUTTER_VERSION }}
+          flutter-version: ${{ env.FLUTTER_MACOS_ARM_VERSION }}
 
-      - name: Patch Flutter
-        shell: bash
-        run: |
-          cd "$(dirname "$(dirname "$(which flutter)")")"
-          git apply "${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+      - name: Keep CocoaPods for Flutter 3.44
+        run: flutter config --no-enable-swift-package-manager
 
       - name: Work around Flutter scheduler issue
         shell: bash
@@ -264,10 +341,19 @@ jobs:
           cd "$(dirname "$(which flutter)")"
           sed -i -e 's/_setFramesEnabledState(false);/\/\/_setFramesEnabledState(false);/g' ../packages/flutter/lib/src/scheduler/binding.dart
 
+      - name: Patch RustDesk sources for Flutter 3.44
+        shell: bash
+        run: |
+          brew install gnu-sed
+          export PATH="$(brew --prefix gnu-sed)/libexec/gnubin:$PATH"
+          bash .github/patches/apply_flutter_3.44_source_patches.sh
+          cd flutter
+          flutter pub get --enforce-lockfile
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@v1
         with:
-          toolchain: "1.81"
+          toolchain: ${{ env.MAC_RUST_VERSION }}
           targets: aarch64-apple-darwin
 
       - name: Cache Rust build outputs
